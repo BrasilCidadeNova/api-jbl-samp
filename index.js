@@ -1,5 +1,6 @@
 const express = require('express');
 const https = require('https');
+const yts = require('yt-search');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -7,7 +8,6 @@ const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const HOST_DEEZER = 'api.' + 'deezer.com';
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
 const SUPABASE_KEY = (process.env.SUPABASE_KEY || '').trim();
 const BUCKET = 'faixas';
@@ -26,35 +26,6 @@ app.get('/ping', (req, res) => {
 app.get('/debug', (req, res) => {
     res.send(`URL: ${SUPABASE_URL} | KEY_LEN: ${SUPABASE_KEY.length} | LOG: ${ultimoLog}`);
 });
-
-function buscarNoDeezer(query) {
-    return new Promise((resolve, reject) => {
-        const opcoes = {
-            hostname: HOST_DEEZER,
-            path: `/search?q=${encodeURIComponent(query)}&limit=1`,
-            headers: { 'User-Agent': 'SAMP-JBL-Bot/1.0' }
-        };
-        https.get(opcoes, (resp) => {
-            let data = '';
-            resp.on('data', chunk => data += chunk);
-            resp.on('end', () => {
-                try {
-                    resolve(JSON.parse(data));
-                } catch (e) {
-                    reject(e);
-                }
-            });
-        }).on('error', reject);
-    });
-}
-
-function formatarDuracao(segundos) {
-    const total = Math.floor(Number(segundos) || 0);
-    if (total <= 0) return '03:00';
-    const min = Math.floor(total / 60);
-    const seg = total % 60;
-    return `${String(min).padStart(2, '0')}:${String(seg).padStart(2, '0')}`;
-}
 
 function limparTexto(texto) {
     return (texto || '')
@@ -135,27 +106,21 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
-        const json = await buscarNoDeezer(query);
-        let buscaOficial = query;
-        let duracao = '03:00';
+        const result = await yts(query);
+        const video = result.videos[0];
 
-        if (json && json.data && json.data.length > 0) {
-            const track = json.data[0];
-            const artista = track.artist?.name || '';
-            const musica = track.title || query;
-            buscaOficial = `${artista} - ${musica}`;
-            duracao = formatarDuracao(track.duration);
-        }
-
+        const buscaOficial = video ? video.title : query;
+        const duracao = video ? video.timestamp : '03:00';
         const tituloLimpo = limparTexto(buscaOficial);
-        const hashId = crypto.createHash('md5').update(buscaOficial.toLowerCase()).digest('hex').substring(0, 12);
+
+        const hashId = crypto.createHash('md5').update(query.toLowerCase().trim()).digest('hex').substring(0, 12);
         const nomeArquivo = `${hashId}.mp3`;
         const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
 
         ultimoLog = `Iniciando: ${buscaOficial}`;
         res.send(`OK|${tituloLimpo}|${duracao}|${publicUrl}`);
 
-        baixarLocal(hashId, buscaOficial)
+        baixarLocal(hashId, query)
             .then(arq => {
                 ultimoLog = `Baixado local, enviando ao Supabase...`;
                 return uploadSupabase(arq, nomeArquivo);

@@ -72,29 +72,18 @@ function baixarLocal(hashId, buscaOficial) {
 
     return new Promise((resolve, reject) => {
         execFile('yt-dlp', [
-            '-f', 'http_mp3_128/mp3',
+            '-x',
+            '--audio-format', 'mp3',
+            '--audio-quality', '7',
             '--no-playlist',
-            '--no-warnings',
-            '-o', arquivoMp3,
+            '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
             `scsearch1:${buscaOficial}`
-        ], { timeout: 25000 }, (errFast) => {
-            if (!errFast && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
+        ], { timeout: 60000 }, (err, stdout, stderr) => {
+            if (!err && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
                 return resolve(arquivoMp3);
             }
-            execFile('yt-dlp', [
-                '-f', 'bestaudio',
-                '-x',
-                '--audio-format', 'mp3',
-                '--audio-quality', '7',
-                '--no-playlist',
-                '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
-                `scsearch1:${buscaOficial}`
-            ], { timeout: 45000 }, (errSlow) => {
-                if (!errSlow && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
-                    return resolve(arquivoMp3);
-                }
-                reject(new Error('Falha ao baixar audio no yt-dlp'));
-            });
+            const motivo = (stderr || err?.message || 'Erro desconhecido').split('\n').filter(Boolean).slice(-2).join(' | ');
+            reject(new Error(`yt-dlp falhou: ${motivo}`));
         });
     });
 }

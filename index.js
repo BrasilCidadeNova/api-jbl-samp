@@ -10,7 +10,7 @@ const PORT = process.env.PORT || 3000;
 const HOST_DEEZER = 'api.' + 'deezer.com';
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
 const SUPABASE_KEY = (process.env.SUPABASE_KEY || '').trim();
-const BUCKET = 'musics';
+const BUCKET = 'faixas';
 const CACHE_DIR = '/tmp/musicas';
 
 let ultimoLog = 'Nenhum pedido ainda';

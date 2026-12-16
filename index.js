@@ -35,6 +35,22 @@ function limparTexto(texto) {
         .substring(0, 60);
 }
 
+// Verifica em 0.2s se a musica ja foi salva antes no Supabase
+function existeNoSupabase(publicUrl) {
+    return new Promise((resolve) => {
+        const urlObj = new URL(publicUrl);
+        const req = https.request({
+            hostname: urlObj.hostname,
+            path: urlObj.pathname,
+            method: 'HEAD'
+        }, (resp) => {
+            resolve(resp.statusCode === 200);
+        });
+        req.on('error', () => resolve(false));
+        req.end();
+    });
+}
+
 function baixarLocal(hashId, buscaOficial) {
     const arquivoMp3 = path.join(CACHE_DIR, `${hashId}.mp3`);
     if (fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
@@ -42,22 +58,38 @@ function baixarLocal(hashId, buscaOficial) {
     }
 
     return new Promise((resolve, reject) => {
+        // Tentativa 1: Baixa MP3 direto SEM abrir FFmpeg (leva ~1.5 segundo!)
         execFile('yt-dlp', [
-            '-x',
-            '--audio-format', 'mp3',
-            '--audio-quality', '7',
+            '-f', 'http_mp3_128/mp3',
             '--ignore-errors',
             '--max-downloads', '1',
             '--match-filter', 'duration > 60 & duration < 600',
             '--reject-title', 'cover|sax|karaoke|instrumental|playback',
-            '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
-            `scsearch5:${buscaOficial}`
-        ], { timeout: 60000 }, (err, stdout, stderr) => {
+            '-o', arquivoMp3,
+            `scsearch3:${buscaOficial}`
+        ], { timeout: 20000 }, () => {
             if (fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
                 return resolve(arquivoMp3);
             }
-            const motivo = (stderr || err?.message || 'Erro desconhecido').split('\n').filter(Boolean).slice(-2).join(' | ');
-            reject(new Error(`yt-dlp falhou: ${motivo}`));
+
+            // Tentativa 2 (Fallback): Converte rapido em qualidade 9 (leve para CPU do Render)
+            execFile('yt-dlp', [
+                '-x',
+                '--audio-format', 'mp3',
+                '--audio-quality', '9',
+                '--ignore-errors',
+                '--max-downloads', '1',
+                '--match-filter', 'duration > 60 & duration < 600',
+                '--reject-title', 'cover|sax|karaoke|instrumental|playback',
+                '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
+                `scsearch3:${buscaOficial}`
+            ], { timeout: 45000 }, (err, stdout, stderr) => {
+                if (fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
+                    return resolve(arquivoMp3);
+                }
+                const motivo = (stderr || err?.message || 'Erro desconhecido').split('\n').filter(Boolean).slice(-2).join(' | ');
+                reject(new Error(`yt-dlp falhou: ${motivo}`));
+            });
         });
     });
 }
@@ -117,6 +149,13 @@ app.get('/buscar', async (req, res) => {
         const nomeArquivo = `${hashId}.mp3`;
         const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
 
+        // Se ja esta no Supabase, responde e nao baixa de novo!
+        const jaExiste = await existeNoSupabase(publicUrl);
+        if (jaExiste) {
+            ultimoLog = `CACHE SUPABASE (Instantaneo): ${buscaOficial}`;
+            return res.send(`OK|${tituloLimpo}|${duracao}|${publicUrl}`);
+        }
+
         ultimoLog = `Iniciando: ${buscaOficial}`;
         res.send(`OK|${tituloLimpo}|${duracao}|${publicUrl}`);
 
@@ -140,5 +179,5 @@ app.get('/buscar', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL + Supabase rodando na porta ${PORT}`);
+    console.log(`API JBL + Supabase (Turbo) rodando na porta ${PORT}`);
 });

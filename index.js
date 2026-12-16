@@ -1,23 +1,37 @@
 const express = require('express');
-const yts = require('yt-search');
-const { execFile } = require('child_process');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const https = require('https');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const CACHE_DIR = '/tmp/musicas';
-
-if (!fs.existsSync(CACHE_DIR)) {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-}
-
-app.use('/audio', express.static(CACHE_DIR));
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
 });
+
+// Funcao auxiliar para fazer GET HTTPS em JSON
+function fetchJson(url) {
+    return new Promise((resolve, reject) => {
+        https.get(url, { headers: { 'User-Agent': 'SAMP-JBL-Bot/1.0' } }, (resp) => {
+            let data = '';
+            resp.on('data', chunk => data += chunk);
+            resp.on('end', () => {
+                try {
+                    resolve(JSON.parse(data));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        }).on('error', reject);
+    });
+}
+
+function formatarDuracao(segundos) {
+    const total = Math.floor(Number(segundos) || 0);
+    if (total <= 0) return '03:00';
+    const min = Math.floor(total / 60);
+    const seg = total % 60;
+    return `${String(min).padStart(2, '0')}:${String(seg).padStart(2, '0')}`;
+}
 
 app.get('/buscar', async (req, res) => {
     const query = req.query.q;
@@ -26,58 +40,54 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
-        const result = await yts(query);
-        const video = result.videos[0];
+        const hostApi = 'https://audius.co';
+        const searchUrl = `${hostApi}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=SAMP_JBL`;
+        const json = await fetchJson(searchUrl);
 
-        if (!video) {
+        if (!json || !json.data || json.data.length === 0) {
             return res.status(404).send('ERRO|Musica nao encontrada');
         }
 
-        const tituloLimpo = video.title
+        const track = json.data[0];
+        const tituloBruto = `${track.user?.name || ''} - ${track.title || query}`;
+        const tituloLimpo = tituloBruto
             .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
             .replace(/[^\x20-\x7E]/g, '')
             .replace(/\|/g, '-')
             .substring(0, 60);
 
-        const hashId = crypto.createHash('md5').update(query.toLowerCase().trim()).digest('hex').substring(0, 12);
-        const arquivoMp3 = path.join(CACHE_DIR, `${hashId}.mp3`);
+        const duracao = formatarDuracao(track.duration);
         const host = req.get('host');
-        const streamUrl = `http://${host}/audio/${hashId}.mp3`;
+        // Cria um proxy direto de stream MP3 sem baixar arquivo no disco
+        const streamUrl = `http://${host}/tocar?id=${track.id}`;
 
-        // Responde na hora para o open.mp
-        res.send(`OK|${tituloLimpo}|${video.timestamp}|${streamUrl}`);
-
-        // Baixa o MP3 nativo direto (SEM usar FFmpeg, leva ~1.5 segundo!)
-        if (!fs.existsSync(arquivoMp3)) {
-            execFile('yt-dlp', [
-                '-f', 'http_mp3_128/mp3/bestaudio[ext=mp3]',
-                '--no-playlist',
-                '--no-warnings',
-                '-o', arquivoMp3,
-                `scsearch1:${query}`
-            ], { timeout: 30000 }, (errDown) => {
-                if (errDown || !fs.existsSync(arquivoMp3)) {
-                    // Fallback caso a faixa so exista em HLS/Opus
-                    execFile('yt-dlp', [
-                        '-f', 'bestaudio',
-                        '-x',
-                        '--audio-format', 'mp3',
-                        '--audio-quality', '96K',
-                        '--no-playlist',
-                        '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
-                        `scsearch1:${query}`
-                    ], { timeout: 45000 }, () => {});
-                } else {
-                    console.log(`MP3 instantaneo pronto: ${tituloLimpo}`);
-                }
-            });
-        }
+        res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
     } catch (error) {
-        console.error(error);
+        console.error('Erro busca:', error);
         res.status(500).send('ERRO|Falha ao buscar musica');
     }
 });
 
+// Rota que retransmite o MP3 direto para o celular/PC do jogador em tempo real
+app.get('/tocar', (req, res) => {
+    const trackId = req.query.id;
+    if (!trackId) return res.status(400).send('ID invalido');
+
+    const streamOrigem = `https://audius.co{trackId}/stream?app_name=SAMP_JBL`;
+
+    // Segue o redirecionamento do Audius e entrega o MP3 direto
+    https.get(streamOrigem, (resp1) => {
+        const finalUrl = resp1.headers.location || streamOrigem;
+        https.get(finalUrl, (resp2) => {
+            res.setHeader('Content-Type', 'audio/mpeg');
+            if (resp2.headers['content-length']) {
+                res.setHeader('Content-Length', resp2.headers['content-length']);
+            }
+            resp2.pipe(res);
+        }).on('error', () => res.status(500).end());
+    }).on('error', () => res.status(500).end());
+});
+
 app.listen(PORT, () => {
-    console.log(`API JBL Turbo rodando na porta ${PORT}`);
+    console.log(`API JBL Instantanea rodando na porta ${PORT}`);
 });

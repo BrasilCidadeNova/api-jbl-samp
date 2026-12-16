@@ -75,11 +75,14 @@ function baixarLocal(hashId, buscaOficial) {
             '-x',
             '--audio-format', 'mp3',
             '--audio-quality', '7',
-            '--no-playlist',
+            '--ignore-errors',
+            '--max-downloads', '1',
+            '--match-filter', 'duration > 60 & duration < 600',
+            '--reject-title', 'cover|sax|karaoke|instrumental|playback',
             '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
-            `scsearch1:${buscaOficial}`
+            `scsearch5:${buscaOficial}`
         ], { timeout: 60000 }, (err, stdout, stderr) => {
-            if (!err && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
+            if (fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
                 return resolve(arquivoMp3);
             }
             const motivo = (stderr || err?.message || 'Erro desconhecido').split('\n').filter(Boolean).slice(-2).join(' | ');

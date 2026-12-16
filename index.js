@@ -14,6 +14,9 @@ if (!fs.existsSync(CACHE_DIR)) {
 }
 
 app.use('/audio', express.static(CACHE_DIR));
+app.get('/ping', (req, res) => {
+    res.status(200).send('OK');
+});
 
 app.get('/buscar', async (req, res) => {
     const query = req.query.q;

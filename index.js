@@ -1,10 +1,21 @@
 const express = require('express');
 const https = require('https');
 const { execFile } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST_DEEZER = 'api.' + 'deezer.com';
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
+const BUCKET = 'musicas';
+const CACHE_DIR = '/tmp/musicas';
+
+if (!fs.existsSync(CACHE_DIR)) {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+}
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
@@ -47,6 +58,78 @@ function limparTexto(texto) {
         .substring(0, 60);
 }
 
+function baixarLocal(hashId, buscaOficial) {
+    const arquivoMp3 = path.join(CACHE_DIR, `${hashId}.mp3`);
+    if (fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
+        return Promise.resolve(arquivoMp3);
+    }
+
+    return new Promise((resolve, reject) => {
+        execFile('yt-dlp', [
+            '-f', 'http_mp3_128/mp3',
+            '--no-playlist',
+            '--no-warnings',
+            '-o', arquivoMp3,
+            `scsearch1:${buscaOficial}`
+        ], { timeout: 25000 }, (errFast) => {
+            if (!errFast && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
+                return resolve(arquivoMp3);
+            }
+            execFile('yt-dlp', [
+                '-f', 'bestaudio',
+                '-x',
+                '--audio-format', 'mp3',
+                '--audio-quality', '7',
+                '--no-playlist',
+                '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
+                `scsearch1:${buscaOficial}`
+            ], { timeout: 45000 }, (errSlow) => {
+                if (!errSlow && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
+                    return resolve(arquivoMp3);
+                }
+                reject(new Error('Falha ao baixar audio'));
+            });
+        });
+    });
+}
+
+function uploadSupabase(arquivoMp3, nomeArquivo) {
+    return new Promise((resolve, reject) => {
+        const buffer = fs.readFileSync(arquivoMp3);
+        const urlObj = new URL(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${nomeArquivo}`);
+
+        const opcoes = {
+            hostname: urlObj.hostname,
+            path: urlObj.pathname,
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${SUPABASE_KEY}`,
+                'apikey': SUPABASE_KEY,
+                'Content-Type': 'audio/mpeg',
+                'Content-Length': buffer.length,
+                'x-upsert': 'true'
+            }
+        };
+
+        const req = https.request(opcoes, (resp) => {
+            let body = '';
+            resp.on('data', chunk => body += chunk);
+            resp.on('end', () => {
+                if (resp.statusCode >= 200 && resp.statusCode < 300) {
+                    const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
+                    resolve(publicUrl);
+                } else {
+                    reject(new Error(`Supabase erro ${resp.statusCode}: ${body}`));
+                }
+            });
+        });
+
+        req.on('error', reject);
+        req.write(buffer);
+        req.end();
+    });
+}
+
 app.get('/buscar', async (req, res) => {
     const query = req.query.q;
     if (!query) {
@@ -54,7 +137,6 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
-        // 1. Pega o nome oficial do artista e musica no Deezer (0.2s)
         const json = await buscarNoDeezer(query);
         let buscaOficial = query;
         let duracao = '03:00';
@@ -68,24 +150,21 @@ app.get('/buscar', async (req, res) => {
         }
 
         const tituloLimpo = limparTexto(buscaOficial);
+        const hashId = crypto.createHash('md5').update(buscaOficial.toLowerCase()).digest('hex').substring(0, 12);
+        const nomeArquivo = `${hashId}.mp3`;
+        const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
 
-        // 2. Pega a URL direta do MP3 (sem passar pelo SSL do Render)
-        execFile('yt-dlp', [
-            '-f', 'http_mp3_128/mp3',
-            '-g',
-            '--no-playlist',
-            '--no-warnings',
-            `scsearch1:${buscaOficial}`
-        ], { timeout: 9000 }, (err, stdout) => {
-            const urlDireta = (stdout || '').trim().split('\n')[0];
+        // Responde na hora para o open.mp
+        res.send(`OK|${tituloLimpo}|${duracao}|${publicUrl}`);
 
-            if (err || !urlDireta || !urlDireta.startsWith('http')) {
-                return res.status(404).send('ERRO|Audio direto indisponivel para esta faixa');
-            }
-
-            // Troca https por http se o servidor de origem suportar, ou envia a URL direta
-            res.send(`OK|${tituloLimpo}|${duracao}|${urlDireta}`);
-        });
+        // Baixa e sobe para o Supabase Storage em segundo plano
+        baixarLocal(hashId, buscaOficial)
+            .then(arq => uploadSupabase(arq, nomeArquivo))
+            .then(url => {
+                console.log(`Upload Supabase OK: ${url}`);
+                fs.unlink(path.join(CACHE_DIR, nomeArquivo), () => {});
+            })
+            .catch(err => console.error('Erro processo Supabase:', err.message));
     } catch (error) {
         console.error('Erro busca:', error);
         res.status(500).send('ERRO|Falha ao buscar musica');
@@ -93,5 +172,5 @@ app.get('/buscar', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL Direct rodando na porta ${PORT}`);
+    console.log(`API JBL + Supabase Storage rodando na porta ${PORT}`);
 });

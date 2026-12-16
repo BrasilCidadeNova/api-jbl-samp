@@ -127,7 +127,7 @@ app.get('/buscar', async (req, res) => {
 
         const host = req.get('host');
         // Link 100% limpo terminando em .mp3 (sem ?q=... no final!)
-        const streamUrl = `https://${host}/play/${hashId}.mp3`;
+        const streamUrl = `http://${host}/play/${hashId}.mp3`;
 
         garantirMp3(hashId, buscaOficial).catch(() => {});
 

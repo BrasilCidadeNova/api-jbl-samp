@@ -9,9 +9,13 @@ app.get('/ping', (req, res) => {
     res.status(200).send('OK');
 });
 
-function fetchJson(url) {
+function fetchJson(url, redirects = 0) {
     return new Promise((resolve, reject) => {
+        if (redirects > 5) return reject(new Error('Muitos redirecionamentos'));
         https.get(url, { headers: { 'User-Agent': 'SAMP-JBL-Bot/1.0' } }, (resp) => {
+            if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location) {
+                return resolve(fetchJson(resp.headers.location, redirects + 1));
+            }
             let data = '';
             resp.on('data', chunk => data += chunk);
             resp.on('end', () => {
@@ -23,6 +27,34 @@ function fetchJson(url) {
             });
         }).on('error', reject);
     });
+}
+
+function streamComRange(url, req, res, redirects = 0) {
+    if (redirects > 5) return res.status(500).end();
+
+    const headersReq = { 'User-Agent': 'SAMP-JBL-Bot/1.0' };
+    if (req.headers.range) {
+        headersReq['Range'] = req.headers.range;
+    }
+
+    https.get(url, { headers: headersReq }, (resp) => {
+        if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location) {
+            return streamComRange(resp.headers.location, req, res, redirects + 1);
+        }
+
+        res.status(resp.statusCode || 200);
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Accept-Ranges', 'bytes');
+
+        if (resp.headers['content-length']) {
+            res.setHeader('Content-Length', resp.headers['content-length']);
+        }
+        if (resp.headers['content-range']) {
+            res.setHeader('Content-Range', resp.headers['content-range']);
+        }
+
+        resp.pipe(res);
+    }).on('error', () => res.status(500).end());
 }
 
 function formatarDuracao(segundos) {
@@ -57,7 +89,7 @@ app.get('/buscar', async (req, res) => {
 
         const duracao = formatarDuracao(track.duration);
         const host = req.get('host');
-        const streamUrl = `http://${host}/tocar?id=${track.id}`;
+        const streamUrl = `https://${host}/play/${track.id}.mp3`;
 
         res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
     } catch (error) {
@@ -66,24 +98,14 @@ app.get('/buscar', async (req, res) => {
     }
 });
 
-app.get('/tocar', (req, res) => {
-    const trackId = req.query.id;
+app.get('/play/:id.mp3', (req, res) => {
+    const trackId = req.params.id;
     if (!trackId) return res.status(400).send('ID invalido');
 
     const streamOrigem = `${AUDIUS_API}/v1/tracks/${trackId}/stream?app_name=SAMP_JBL`;
-
-    https.get(streamOrigem, (resp1) => {
-        const finalUrl = resp1.headers.location || streamOrigem;
-        https.get(finalUrl, (resp2) => {
-            res.setHeader('Content-Type', 'audio/mpeg');
-            if (resp2.headers['content-length']) {
-                res.setHeader('Content-Length', resp2.headers['content-length']);
-            }
-            resp2.pipe(res);
-        }).on('error', () => res.status(500).end());
-    }).on('error', () => res.status(500).end());
+    streamComRange(streamOrigem, req, res);
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL Instantanea rodando na porta ${PORT}`);
+    console.log(`API JBL com Range (igual Dropbox) rodando na porta ${PORT}`);
 });

@@ -14,22 +14,6 @@ if (!fs.existsSync(CACHE_DIR)) {
 
 app.use('/audio', express.static(CACHE_DIR));
 
-// Limpa musicas antigas a cada 15 minutos
-setInterval(() => {
-    fs.readdir(CACHE_DIR, (err, files) => {
-        if (err) return;
-        const agora = Date.now();
-        files.forEach(file => {
-            const filePath = path.join(CACHE_DIR, file);
-            fs.stat(filePath, (errStat, stats) => {
-                if (!errStat && (agora - stats.mtimeMs) > 15 * 60 * 1000) {
-                    fs.unlink(filePath, () => {});
-                }
-            });
-        });
-    });
-}, 5 * 60 * 1000);
-
 function formatarDuracao(segundos) {
     const total = Math.floor(Number(segundos) || 0);
     if (total <= 0) return '03:00';
@@ -49,54 +33,40 @@ app.get('/buscar', (req, res) => {
     const host = req.get('host');
     const streamUrl = `http://${host}/audio/${hashId}.mp3`;
 
-    // Passo 1: Busca o titulo e duracao no SoundCloud (scsearch1)
+    // Faz busca + download em um unico comando (muito mais rapido!)
     execFile('yt-dlp', [
-        '--dump-json',
+        '-f', 'http_mp3_128/mp3/bestaudio',
+        '-x',
+        '--audio-format', 'mp3',
+        '--audio-quality', '128K',
         '--no-playlist',
+        '--max-downloads', '1',
+        '--print', 'after_move:%(title)s|%(duration)s',
+        '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
         `scsearch1:${query}`
-    ], { timeout: 20000 }, (errInfo, stdout) => {
-        if (errInfo || !stdout) {
-            console.error('Erro busca SoundCloud:', errInfo);
-            return res.status(404).send('ERRO|Musica nao encontrada');
+    ], { timeout: 55000 }, (err, stdout, stderr) => {
+        if (!fs.existsSync(arquivoMp3)) {
+            console.error('Erro yt-dlp:', stderr || err);
+            const detalhe = (stderr || '').split('\n').filter(l => l.includes('ERROR')).join(' ').substring(0, 80);
+            return res.status(500).send(`ERRO|Falha: ${detalhe || 'Erro ao baixar audio'}`);
         }
 
-        let info;
-        try {
-            info = JSON.parse(stdout.trim().split('\n')[0]);
-        } catch (e) {
-            return res.status(500).send('ERRO|Falha ao ler dados da musica');
-        }
+        const linhas = (stdout || '').trim().split('\n');
+        const ultimaLinha = linhas[linhas.length - 1] || '';
+        const partes = ultimaLinha.split('|');
 
-        const tituloLimpo = (info.title || query)
+        const tituloBruto = partes[0] || query;
+        const tituloLimpo = tituloBruto
             .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^\x20-\u037E]/g, '')
+            .replace(/[^\x20-\x7E]/g, '')
             .replace(/\|/g, '-')
             .substring(0, 60);
 
-        const duracao = formatarDuracao(info.duration);
-
-        if (fs.existsSync(arquivoMp3)) {
-            return res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
-        }
-
-        // Passo 2: Baixa o MP3 direto do SoundCloud (sem bloqueio de IP)
-        execFile('yt-dlp', [
-            '-x',
-            '--audio-format', 'mp3',
-            '--audio-quality', '128K',
-            '--no-playlist',
-            '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
-            info.webpage_url
-        ], { timeout: 35000 }, (errDown) => {
-            if (errDown || !fs.existsSync(arquivoMp3)) {
-                console.error('Erro download SoundCloud:', errDown);
-                return res.status(500).send('ERRO|Falha ao baixar audio da musica');
-            }
-            res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
-        });
+        const duracao = formatarDuracao(partes[1]);
+        res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
     });
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL (SoundCloud) rodando na porta ${PORT}`);
+    console.log(`API JBL (SoundCloud Fast) rodando na porta ${PORT}`);
 });

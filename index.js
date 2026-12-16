@@ -7,7 +7,7 @@ const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const HOST_DEEZER = 'https://deezer.com';
+const HOST_DEEZER = 'api.' + 'deezer.com';
 const CACHE_DIR = '/tmp/musicas';
 
 if (!fs.existsSync(CACHE_DIR)) {

@@ -33,40 +33,46 @@ app.get('/buscar', (req, res) => {
     const host = req.get('host');
     const streamUrl = `http://${host}/audio/${hashId}.mp3`;
 
-    // Faz busca + download em um unico comando (muito mais rapido!)
+    // 1. Pega apenas o titulo e duracao (leva menos de 2 segundos!)
     execFile('yt-dlp', [
-        '-f', 'http_mp3_128/mp3/bestaudio',
-        '-x',
-        '--audio-format', 'mp3',
-        '--audio-quality', '128K',
+        '--print', '%(title)s|%(duration)s',
         '--no-playlist',
-        '--max-downloads', '1',
-        '--print', 'after_move:%(title)s|%(duration)s',
-        '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
         `scsearch1:${query}`
-    ], { timeout: 55000 }, (err, stdout, stderr) => {
-        if (!fs.existsSync(arquivoMp3)) {
-            console.error('Erro yt-dlp:', stderr || err);
-            const detalhe = (stderr || '').split('\n').filter(l => l.includes('ERROR')).join(' ').substring(0, 80);
-            return res.status(500).send(`ERRO|Falha: ${detalhe || 'Erro ao baixar audio'}`);
+    ], { timeout: 10000 }, (errInfo, stdout) => {
+        if (errInfo || !stdout) {
+            return res.status(404).send('ERRO|Musica nao encontrada');
         }
 
-        const linhas = (stdout || '').trim().split('\n');
-        const ultimaLinha = linhas[linhas.length - 1] || '';
-        const partes = ultimaLinha.split('|');
-
+        const partes = stdout.trim().split('\n')[0].split('|');
         const tituloBruto = partes[0] || query;
         const tituloLimpo = tituloBruto
             .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
             .replace(/[^\x20-\x7E]/g, '')
             .replace(/\|/g, '-')
             .substring(0, 60);
-
         const duracao = formatarDuracao(partes[1]);
+
+        // Responde IMEDIATAMENTE para o open.mp nao dar timeout!
         res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
+
+        // 2. Se o MP3 ainda nao existe, baixa em segundo plano agora
+        if (!fs.existsSync(arquivoMp3)) {
+            execFile('yt-dlp', [
+                '-f', 'http_mp3_128/mp3/bestaudio',
+                '-x',
+                '--audio-format', 'mp3',
+                '--audio-quality', '128K',
+                '--no-playlist',
+                '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
+                `scsearch1:${query}`
+            ], { timeout: 55000 }, (errDown) => {
+                if (errDown) console.error('Erro bg download:', errDown);
+                else console.log(`MP3 pronto: ${tituloLimpo}`);
+            });
+        }
     });
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL (SoundCloud Fast) rodando na porta ${PORT}`);
+    console.log(`API JBL (Fast Async) rodando na porta ${PORT}`);
 });

@@ -15,6 +15,7 @@ if (!fs.existsSync(CACHE_DIR)) {
 }
 
 const downloadsAtivos = new Map();
+const mapaMusicas = new Map();
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
@@ -122,8 +123,11 @@ app.get('/buscar', async (req, res) => {
 
         const tituloLimpo = limparTexto(buscaOficial);
         const hashId = crypto.createHash('md5').update(buscaOficial.toLowerCase()).digest('hex').substring(0, 12);
+        mapaMusicas.set(hashId, buscaOficial);
+
         const host = req.get('host');
-        const streamUrl = `https://${host}/play/${hashId}.mp3?q=${encodeURIComponent(buscaOficial)}`;
+        // Link 100% limpo terminando em .mp3 (sem ?q=... no final!)
+        const streamUrl = `https://${host}/play/${hashId}.mp3`;
 
         garantirMp3(hashId, buscaOficial).catch(() => {});
 
@@ -136,7 +140,7 @@ app.get('/buscar', async (req, res) => {
 
 app.get('/play/:hash.mp3', async (req, res) => {
     const hashId = req.params.hash;
-    const buscaOficial = req.query.q || '';
+    const buscaOficial = mapaMusicas.get(hashId) || '';
 
     try {
         const arquivoMp3 = await garantirMp3(hashId, buscaOficial);

@@ -154,10 +154,8 @@ app.get('/buscar', async (req, res) => {
         const nomeArquivo = `${hashId}.mp3`;
         const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
 
-        // Responde na hora para o open.mp
         res.send(`OK|${tituloLimpo}|${duracao}|${publicUrl}`);
 
-        // Baixa e sobe para o Supabase Storage em segundo plano
         baixarLocal(hashId, buscaOficial)
             .then(arq => uploadSupabase(arq, nomeArquivo))
             .then(url => {

@@ -1,21 +1,10 @@
 const express = require('express');
 const https = require('https');
 const { execFile } = require('child_process');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST_DEEZER = 'api.' + 'deezer.com';
-const CACHE_DIR = '/tmp/musicas';
-
-if (!fs.existsSync(CACHE_DIR)) {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-}
-
-const downloadsAtivos = new Map();
-const mapaMusicas = new Map();
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
@@ -58,49 +47,6 @@ function limparTexto(texto) {
         .substring(0, 60);
 }
 
-function garantirMp3(hashId, buscaOficial) {
-    const arquivoMp3 = path.join(CACHE_DIR, `${hashId}.mp3`);
-    if (fs.existsSync(arquivoMp3)) {
-        return Promise.resolve(arquivoMp3);
-    }
-    if (downloadsAtivos.has(hashId)) {
-        return downloadsAtivos.get(hashId);
-    }
-
-    const promessa = new Promise((resolve, reject) => {
-        execFile('yt-dlp', [
-            '-f', 'http_mp3_128/mp3',
-            '--no-playlist',
-            '--no-warnings',
-            '-o', arquivoMp3,
-            `scsearch1:${buscaOficial}`
-        ], { timeout: 25000 }, (errFast) => {
-            if (!errFast && fs.existsSync(arquivoMp3)) {
-                downloadsAtivos.delete(hashId);
-                return resolve(arquivoMp3);
-            }
-            execFile('yt-dlp', [
-                '-f', 'bestaudio',
-                '-x',
-                '--audio-format', 'mp3',
-                '--audio-quality', '7',
-                '--no-playlist',
-                '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
-                `scsearch1:${buscaOficial}`
-            ], { timeout: 45000 }, (errSlow) => {
-                downloadsAtivos.delete(hashId);
-                if (!errSlow && fs.existsSync(arquivoMp3)) {
-                    return resolve(arquivoMp3);
-                }
-                reject(new Error('Falha ao obter audio'));
-            });
-        });
-    });
-
-    downloadsAtivos.set(hashId, promessa);
-    return promessa;
-}
-
 app.get('/buscar', async (req, res) => {
     const query = req.query.q;
     if (!query) {
@@ -108,8 +54,8 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
+        // 1. Pega o nome oficial do artista e musica no Deezer (0.2s)
         const json = await buscarNoDeezer(query);
-
         let buscaOficial = query;
         let duracao = '03:00';
 
@@ -122,34 +68,30 @@ app.get('/buscar', async (req, res) => {
         }
 
         const tituloLimpo = limparTexto(buscaOficial);
-        const hashId = crypto.createHash('md5').update(buscaOficial.toLowerCase()).digest('hex').substring(0, 12);
-        mapaMusicas.set(hashId, buscaOficial);
 
-        const host = req.get('host');
-        // Link 100% limpo terminando em .mp3 (sem ?q=... no final!)
-        const streamUrl = `http://${host}/play/${hashId}.mp3`;
+        // 2. Pega a URL direta do MP3 (sem passar pelo SSL do Render)
+        execFile('yt-dlp', [
+            '-f', 'http_mp3_128/mp3',
+            '-g',
+            '--no-playlist',
+            '--no-warnings',
+            `scsearch1:${buscaOficial}`
+        ], { timeout: 9000 }, (err, stdout) => {
+            const urlDireta = (stdout || '').trim().split('\n')[0];
 
-        garantirMp3(hashId, buscaOficial).catch(() => {});
+            if (err || !urlDireta || !urlDireta.startsWith('http')) {
+                return res.status(404).send('ERRO|Audio direto indisponivel para esta faixa');
+            }
 
-        res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
+            // Troca https por http se o servidor de origem suportar, ou envia a URL direta
+            res.send(`OK|${tituloLimpo}|${duracao}|${urlDireta}`);
+        });
     } catch (error) {
         console.error('Erro busca:', error);
         res.status(500).send('ERRO|Falha ao buscar musica');
     }
 });
 
-app.get('/play/:hash.mp3', async (req, res) => {
-    const hashId = req.params.hash;
-    const buscaOficial = mapaMusicas.get(hashId) || '';
-
-    try {
-        const arquivoMp3 = await garantirMp3(hashId, buscaOficial);
-        res.sendFile(arquivoMp3);
-    } catch (error) {
-        res.status(404).end();
-    }
-});
-
 app.listen(PORT, () => {
-    console.log(`API JBL rodando na porta ${PORT}`);
+    console.log(`API JBL Direct rodando na porta ${PORT}`);
 });

@@ -8,10 +8,12 @@ const crypto = require('crypto');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const HOST_DEEZER = 'api.' + 'deezer.com';
-const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
-const BUCKET = 'musicas';
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/$/, '');
+const SUPABASE_KEY = (process.env.SUPABASE_KEY || '').trim();
+const BUCKET = 'musics';
 const CACHE_DIR = '/tmp/musicas';
+
+let ultimoLog = 'Nenhum pedido ainda';
 
 if (!fs.existsSync(CACHE_DIR)) {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
@@ -19,6 +21,10 @@ if (!fs.existsSync(CACHE_DIR)) {
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
+});
+
+app.get('/debug', (req, res) => {
+    res.send(`URL: ${SUPABASE_URL} | KEY_LEN: ${SUPABASE_KEY.length} | LOG: ${ultimoLog}`);
 });
 
 function buscarNoDeezer(query) {
@@ -87,7 +93,7 @@ function baixarLocal(hashId, buscaOficial) {
                 if (!errSlow && fs.existsSync(arquivoMp3) && fs.statSync(arquivoMp3).size > 10000) {
                     return resolve(arquivoMp3);
                 }
-                reject(new Error('Falha ao baixar audio'));
+                reject(new Error('Falha ao baixar audio no yt-dlp'));
             });
         });
     });
@@ -119,7 +125,7 @@ function uploadSupabase(arquivoMp3, nomeArquivo) {
                     const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
                     resolve(publicUrl);
                 } else {
-                    reject(new Error(`Supabase erro ${resp.statusCode}: ${body}`));
+                    reject(new Error(`Supabase HTTP ${resp.statusCode}: ${body}`));
                 }
             });
         });
@@ -154,21 +160,28 @@ app.get('/buscar', async (req, res) => {
         const nomeArquivo = `${hashId}.mp3`;
         const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${nomeArquivo}`;
 
+        ultimoLog = `Iniciando: ${buscaOficial}`;
         res.send(`OK|${tituloLimpo}|${duracao}|${publicUrl}`);
 
         baixarLocal(hashId, buscaOficial)
-            .then(arq => uploadSupabase(arq, nomeArquivo))
+            .then(arq => {
+                ultimoLog = `Baixado local, enviando ao Supabase...`;
+                return uploadSupabase(arq, nomeArquivo);
+            })
             .then(url => {
-                console.log(`Upload Supabase OK: ${url}`);
+                ultimoLog = `SUCESSO: ${url}`;
                 fs.unlink(path.join(CACHE_DIR, nomeArquivo), () => {});
             })
-            .catch(err => console.error('Erro processo Supabase:', err.message));
+            .catch(err => {
+                ultimoLog = `ERRO: ${err.message}`;
+                console.error(ultimoLog);
+            });
     } catch (error) {
-        console.error('Erro busca:', error);
+        ultimoLog = `ERRO BUSCA: ${error.message}`;
         res.status(500).send('ERRO|Falha ao buscar musica');
     }
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL + Supabase Storage rodando na porta ${PORT}`);
+    console.log(`API JBL + Supabase rodando na porta ${PORT}`);
 });

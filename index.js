@@ -4,6 +4,7 @@ const https = require('https');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const AUDIUS_API = 'https://' + 'api.audius.co';
+const DEEZER_API = 'https://' + 'https://deezer.com';
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
@@ -65,6 +66,14 @@ function formatarDuracao(segundos) {
     return `${String(min).padStart(2, '0')}:${String(seg).padStart(2, '0')}`;
 }
 
+function limparTexto(texto) {
+    return (texto || '')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^\x20-\x7E]/g, '')
+        .replace(/\|/g, '-')
+        .substring(0, 60);
+}
+
 app.get('/buscar', async (req, res) => {
     const query = req.query.q;
     if (!query) {
@@ -72,26 +81,30 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
-        const searchUrl = `${AUDIUS_API}/v1/tracks/search?query=${encodeURIComponent(query)}&app_name=SAMP_JBL`;
+        const host = req.get('host');
+
+        // 1. Filtra resultados no Audius priorizando faixas que NAO sejam cover/instrumental/karaoke
+        const searchUrl = `${AUDIUS_API}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=10&app_name=SAMP_JBL`;
         const json = await fetchJson(searchUrl);
 
-        if (!json || !json.data || json.data.length === 0) {
-            return res.status(404).send('ERRO|Musica nao encontrada');
+        if (json && json.data && json.data.length > 0) {
+            const proibidas = ['cover', 'karaoke', 'instrumental', 'sax', 'piano', 'playback', '8d', 'slowed'];
+            const qLower = query.toLowerCase();
+
+            // Tenta achar a faixa mais fiel (ignorando covers a menos que o player tenha pedido cover)
+            let escolhida = json.data.find(t => {
+                const tit = (t.title || '').toLowerCase();
+                return !proibidas.some(p => tit.includes(p) && !qLower.includes(p));
+            }) || json.data[0];
+
+            const tituloLimpo = limparTexto(`${escolhida.user?.name || ''} - ${escolhida.title || query}`);
+            const duracao = formatarDuracao(escolhida.duration);
+            const streamUrl = `https://${host}/play/${escolhida.id}.mp3`;
+
+            return res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
         }
 
-        const track = json.data[0];
-        const tituloBruto = `${track.user?.name || ''} - ${track.title || query}`;
-        const tituloLimpo = tituloBruto
-            .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^\x20-\x7E]/g, '')
-            .replace(/\|/g, '-')
-            .substring(0, 60);
-
-        const duracao = formatarDuracao(track.duration);
-        const host = req.get('host');
-        const streamUrl = `https://${host}/play/${track.id}.mp3`;
-
-        res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
+        return res.status(404).send('ERRO|Musica nao encontrada');
     } catch (error) {
         console.error('Erro busca:', error);
         res.status(500).send('ERRO|Falha ao buscar musica');
@@ -107,5 +120,5 @@ app.get('/play/:id.mp3', (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL com Range (igual Dropbox) rodando na porta ${PORT}`);
+    console.log(`API JBL Filtrada rodando na porta ${PORT}`);
 });

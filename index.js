@@ -7,39 +7,27 @@ const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DEEZER_API = 'https://' + 'https://deezer.com';
+const HOST_DEEZER = 'https://deezer.com';
 const CACHE_DIR = '/tmp/musicas';
 
 if (!fs.existsSync(CACHE_DIR)) {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
 }
 
-// Guarda downloads em andamento para nao duplicar se o celular abrir 2 conexoes
 const downloadsAtivos = new Map();
-
-// Limpa cache antigo a cada 15 minutos
-setInterval(() => {
-    fs.readdir(CACHE_DIR, (err, files) => {
-        if (err) return;
-        const agora = Date.now();
-        files.forEach(file => {
-            const filePath = path.join(CACHE_DIR, file);
-            fs.stat(filePath, (errStat, stats) => {
-                if (!errStat && (agora - stats.mtimeMs) > 15 * 60 * 1000) {
-                    fs.unlink(filePath, () => {});
-                }
-            });
-        });
-    });
-}, 5 * 60 * 1000);
 
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
 });
 
-function fetchJson(url) {
+function buscarNoDeezer(query) {
     return new Promise((resolve, reject) => {
-        https.get(url, { headers: { 'User-Agent': 'SAMP-JBL-Bot/1.0' } }, (resp) => {
+        const opcoes = {
+            hostname: HOST_DEEZER,
+            path: `/search?q=${encodeURIComponent(query)}&limit=1`,
+            headers: { 'User-Agent': 'SAMP-JBL-Bot/1.0' }
+        };
+        https.get(opcoes, (resp) => {
             let data = '';
             resp.on('data', chunk => data += chunk);
             resp.on('end', () => {
@@ -69,19 +57,16 @@ function limparTexto(texto) {
         .substring(0, 60);
 }
 
-// Baixa o MP3 uma unica vez e reutiliza para todos os players perto da JBL
 function garantirMp3(hashId, buscaOficial) {
     const arquivoMp3 = path.join(CACHE_DIR, `${hashId}.mp3`);
     if (fs.existsSync(arquivoMp3)) {
         return Promise.resolve(arquivoMp3);
     }
-
     if (downloadsAtivos.has(hashId)) {
         return downloadsAtivos.get(hashId);
     }
 
     const promessa = new Promise((resolve, reject) => {
-        // 1. Tenta baixar o MP3 direto sem precisar converter no FFmpeg (leva ~2 segundos!)
         execFile('yt-dlp', [
             '-f', 'http_mp3_128/mp3',
             '--no-playlist',
@@ -93,8 +78,6 @@ function garantirMp3(hashId, buscaOficial) {
                 downloadsAtivos.delete(hashId);
                 return resolve(arquivoMp3);
             }
-
-            // 2. Fallback rapido (qualidade 7 = ~100kbps, 3x mais rapido no Render)
             execFile('yt-dlp', [
                 '-f', 'bestaudio',
                 '-x',
@@ -117,7 +100,6 @@ function garantirMp3(hashId, buscaOficial) {
     return promessa;
 }
 
-// Rota 1: Busca no catalogo oficial do Deezer em 0.2s
 app.get('/buscar', async (req, res) => {
     const query = req.query.q;
     if (!query) {
@@ -125,11 +107,9 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
-        const searchUrl = `${DEEZER_API}/search?q=${encodeURIComponent(query)}&limit=1`;
-        const json = await fetchJson(searchUrl);
+        const json = await buscarNoDeezer(query);
 
         let buscaOficial = query;
-        let tituloExibir = query;
         let duracao = '03:00';
 
         if (json && json.data && json.data.length > 0) {
@@ -137,16 +117,14 @@ app.get('/buscar', async (req, res) => {
             const artista = track.artist?.name || '';
             const musica = track.title || query;
             buscaOficial = `${artista} - ${musica}`;
-            tituloExibir = buscaOficial;
             duracao = formatarDuracao(track.duration);
         }
 
-        const tituloLimpo = limparTexto(tituloExibir);
+        const tituloLimpo = limparTexto(buscaOficial);
         const hashId = crypto.createHash('md5').update(buscaOficial.toLowerCase()).digest('hex').substring(0, 12);
         const host = req.get('host');
         const streamUrl = `https://${host}/play/${hashId}.mp3?q=${encodeURIComponent(buscaOficial)}`;
 
-        // Dispara o pre-carregamento ja durante a resposta
         garantirMp3(hashId, buscaOficial).catch(() => {});
 
         res.send(`OK|${tituloLimpo}|${duracao}|${streamUrl}`);
@@ -156,7 +134,6 @@ app.get('/buscar', async (req, res) => {
     }
 });
 
-// Rota 2: Entrega o MP3 completo com Range/206 nativo (igual Dropbox ?raw=1)
 app.get('/play/:hash.mp3', async (req, res) => {
     const hashId = req.params.hash;
     const buscaOficial = req.query.q || '';
@@ -170,5 +147,5 @@ app.get('/play/:hash.mp3', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL (Catalogo Oficial + Range MP3) rodando na porta ${PORT}`);
+    console.log(`API JBL rodando na porta ${PORT}`);
 });

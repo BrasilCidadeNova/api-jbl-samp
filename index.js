@@ -14,6 +14,7 @@ if (!fs.existsSync(CACHE_DIR)) {
 }
 
 app.use('/audio', express.static(CACHE_DIR));
+
 app.get('/ping', (req, res) => {
     res.status(200).send('OK');
 });
@@ -25,7 +26,6 @@ app.get('/buscar', async (req, res) => {
     }
 
     try {
-        // 1. Busca instantanea em Node.js puro (leva 0.3 segundo!)
         const result = await yts(query);
         const video = result.videos[0];
 
@@ -44,22 +44,32 @@ app.get('/buscar', async (req, res) => {
         const host = req.get('host');
         const streamUrl = `http://${host}/audio/${hashId}.mp3`;
 
-        // Responde IMEDIATAMENTE ao open.mp (em menos de 1 segundo!)
+        // Responde na hora para o open.mp
         res.send(`OK|${tituloLimpo}|${video.timestamp}|${streamUrl}`);
 
-        // 2. Baixa o audio do SoundCloud em segundo plano para tocar na JBL
+        // Baixa o MP3 nativo direto (SEM usar FFmpeg, leva ~1.5 segundo!)
         if (!fs.existsSync(arquivoMp3)) {
             execFile('yt-dlp', [
-                '-f', 'http_mp3_128/mp3/bestaudio',
-                '-x',
-                '--audio-format', 'mp3',
-                '--audio-quality', '128K',
+                '-f', 'http_mp3_128/mp3/bestaudio[ext=mp3]',
                 '--no-playlist',
-                '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
+                '--no-warnings',
+                '-o', arquivoMp3,
                 `scsearch1:${query}`
-            ], { timeout: 55000 }, (errDown) => {
-                if (errDown) console.error('Erro bg download:', errDown);
-                else console.log(`MP3 pronto para tocar: ${tituloLimpo}`);
+            ], { timeout: 30000 }, (errDown) => {
+                if (errDown || !fs.existsSync(arquivoMp3)) {
+                    // Fallback caso a faixa so exista em HLS/Opus
+                    execFile('yt-dlp', [
+                        '-f', 'bestaudio',
+                        '-x',
+                        '--audio-format', 'mp3',
+                        '--audio-quality', '96K',
+                        '--no-playlist',
+                        '-o', path.join(CACHE_DIR, `${hashId}.%(ext)s`),
+                        `scsearch1:${query}`
+                    ], { timeout: 45000 }, () => {});
+                } else {
+                    console.log(`MP3 instantaneo pronto: ${tituloLimpo}`);
+                }
             });
         }
     } catch (error) {
@@ -69,5 +79,5 @@ app.get('/buscar', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-    console.log(`API JBL Ultra-Fast rodando na porta ${PORT}`);
+    console.log(`API JBL Turbo rodando na porta ${PORT}`);
 });
